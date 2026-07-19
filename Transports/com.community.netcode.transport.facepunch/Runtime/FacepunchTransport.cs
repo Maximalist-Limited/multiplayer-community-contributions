@@ -17,6 +17,10 @@ namespace Netcode.Transports.Facepunch
         private SocketManager socketManager;
         private Dictionary<ulong, Client> connectedClients;
         private bool m_SteamInitialized;
+        // True only when this transport was the one that called SteamClient.Init, so
+        // Shutdown never tears down a Steam client the host application owns (for
+        // matchmaking/voice that live outside any netcode session).
+        private bool ownsSteamClient;
 
         [Space]
         [Tooltip("The Steam App ID of your game. Technically you're not allowed to use 480, but Valve doesn't do anything about it so it's fine for testing purposes.")]
@@ -96,12 +100,19 @@ namespace Netcode.Transports.Facepunch
 
             try
             {
-                SteamClient.Init(steamAppId, false);
+                // Only init Steam if the application hasn't already. NGO calls Initialize
+                // on every StartHost/StartClient, and a game that owns Steam for lobbies
+                // or voice will already have a valid client here; re-initializing throws.
+                if (!SteamClient.IsValid)
+                {
+                    SteamClient.Init(steamAppId, false);
+                    ownsSteamClient = true;
+                }
             }
             catch (Exception e)
             {
                 if (LogLevel <= LogLevel.Error)
-                    Debug.LogError($"[{nameof(FacepunchTransport)}] - Caught an exeption during initialization of Steam client: {e}");
+                    Debug.LogError($"[{nameof(FacepunchTransport)}] - Caught an exception during initialization of Steam client: {e}");
             }
         }
 
@@ -127,7 +138,15 @@ namespace Netcode.Transports.Facepunch
 
                 connectionManager?.Close();
                 socketManager?.Close();
-                SteamClient.Shutdown();
+
+                // Only shut Steam down if this transport initialized it. When the host
+                // application owns Steam, shutting it down on session end would tear it
+                // out from under lobbies/voice that outlive the session.
+                if (ownsSteamClient)
+                {
+                    SteamClient.Shutdown();
+                    ownsSteamClient = false;
+                }
             }
             catch (Exception e)
             {
@@ -282,8 +301,6 @@ namespace Netcode.Transports.Facepunch
 
             InvokeOnTransportEvent(NetworkEvent.Data, connection.Id, new ArraySegment<byte>(payloadCache, 0, size), Time.realtimeSinceStartup);
         }
-
-        #endregion
 
         #endregion
     }
